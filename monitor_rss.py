@@ -1,33 +1,33 @@
 # monitor_rss.py
-import feedparser, json, os, re, requests
+import feedparser, json, os, re, smtplib
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
 
 # ======= CONFIG =======
-# Add as many feed URLs as you want (Craigslist searches, Google Alerts RSS, etc.)
+# Feeds for San Jose / South Bay (modify anytime)
 FEEDS = [
-  # Craigslist examples (edit/add regions & categories as you like):
+  "https://sfbay.craigslist.org/search/ggg?query=karaoke&format=rss",
   "https://sfbay.craigslist.org/search/sss?query=karaoke&format=rss",
-  "https://sfbay.craigslist.org/search/ggg?query=karaoke&format=rss",  # gigs
-  # Add Google Alerts RSS feeds here too (they look like long 'feed?output=rss' URLs)
 ]
 
-# Keywords to match (case-insensitive)
+# Keywords and optional region hints
 KEYWORDS = [
   "karaoke", "karaoke night", "karaoke dj", "karaoke host",
-  "karaoke emcee", "karaoke kjs", "singing host",
-  # broader:
-  "bar entertainment", "weekly entertainment", "host karaoke"
+  "karaoke emcee", "kj", "emcee", "host needed", "weekly entertainment"
 ]
+REGION_HINTS = ["san jose", "santa clara", "campbell", "los gatos", "milpitas", "willow glen", "cupertino"]
 
-# Optional extra filtering: only alert if any of these city names appear
-REGION_HINTS = [
-  # e.g., "San Jose", "Santa Clara", "Campbell", "Willow Glen"
-]
-
-# Slack Incoming Webhook (set as a GitHub secret, not here)
-SLACK_WEBHOOK = os.environ.get("SLACK_WEBHOOK")
-
-# Store seen IDs to avoid duplicate alerts
 SEEN_FILE = "seen.json"
+
+# Email settings (set via GitHub Secrets — do NOT hardcode here)
+SMTP_HOST = "smtp.gmail.com"
+SMTP_PORT = 587
+SMTP_USER = os.environ.get("GMAIL_USER")         # e.g. akhamphay@gmail.com
+SMTP_PASS = os.environ.get("GMAIL_APP_PASSWORD") # 16-char app password
+TO_EMAIL  = os.environ.get("TO_EMAIL")           # where to send alerts
+FROM_NAME = "Karaoke Gig Monitor"
+SUBJECT_PREFIX = "🎤 New karaoke lead"
+
 # ======= END CONFIG =======
 
 def load_seen():
@@ -45,31 +45,39 @@ def matches(entry):
     text = (entry.get("title","") + " " + entry.get("summary","")).lower()
     if KEYWORDS and not any(k.lower() in text for k in KEYWORDS):
         return False
-    if REGION_HINTS:
-        region_text = (entry.get("title","") + " " + entry.get("summary","")).lower()
-        if not any(r.lower() in region_text for r in REGION_HINTS):
-            return False
+    if REGION_HINTS and not any(r.lower() in text for r in REGION_HINTS):
+        # Allow if region not specified in text, but title clearly contains karaoke
+        # You can tighten this by returning False here instead
+        pass
     return True
 
 def strip_html(s):
     return re.sub(r"<[^>]+>", "", s or "").strip()
 
-def alert_slack(entry):
-    if not SLACK_WEBHOOK:
-        print("No SLACK_WEBHOOK set; printing instead:")
-        print(entry.get("title"), entry.get("link"))
+def send_email_alert(entry):
+    if not (SMTP_USER and SMTP_PASS and TO_EMAIL):
+        print("Email not configured (missing GMAIL_USER / GMAIL_APP_PASSWORD / TO_EMAIL).")
         return
+
     title = entry.get("title", "New match")
     link = entry.get("link", "")
     summary = strip_html(entry.get("summary", ""))
-    payload = {
-        "text": f"*New karaoke lead:* {title}\n{summary}\n{link}"
-    }
-    try:
-        r = requests.post(SLACK_WEBHOOK, json=payload, timeout=12)
-        r.raise_for_status()
-    except Exception as e:
-        print("Slack error:", e)
+
+    body = f"""<p><b>{title}</b></p>
+<p>{summary}</p>
+<p><a href="{link}">{link}</a></p>
+<p style="color:#888">Source feed item matched by Karaoke Gig Monitor.</p>
+"""
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = f"{SUBJECT_PREFIX}: {title}"
+    msg["From"] = f"{FROM_NAME} <{SMTP_USER}>"
+    msg["To"] = TO_EMAIL
+    msg.attach(MIMEText(body, "html"))
+
+    with smtplib.SMTP(SMTP_HOST, SMTP_PORT) as server:
+        server.starttls()
+        server.login(SMTP_USER, SMTP_PASS)
+        server.send_message(msg)
 
 def run():
     seen = load_seen()
@@ -85,7 +93,7 @@ def run():
             if not uid or uid in seen:
                 continue
             if matches(e):
-                alert_slack(e)
+                send_email_alert(e)
                 any_new = True
             seen.add(uid)
     save_seen(seen)
